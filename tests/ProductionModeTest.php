@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests;
 
 use App\Bootstrap\App;
+use App\Cache\NullCache;
 use App\Http\Request;
 
 /**
@@ -66,6 +67,18 @@ final class ProductionModeTest extends IntegrationTestCase
         self::assertSame(200, $this->app->handle(Request::create('GET', '/health/live'))->status);
     }
 
+    public function testSinApcuSeAvisaEnElLog(): void
+    {
+        $this->expectErrorLog();
+        $app = new App(dirname(__DIR__), new NullCache());
+
+        $app->handle(Request::create('GET', '/health/live'));
+
+        $warnings = array_filter(self::logEntries(), static fn(array $e) => $e['level'] === 'warning');
+        self::assertCount(1, $warnings);
+        self::assertStringContainsString('APCu', (string) array_values($warnings)[0]['message']);
+    }
+
     public function testHttpsDesdeProxyDeConfianzaSeAtiendeConHsts(): void
     {
         $response = $this->app->handle(Request::create(
@@ -93,11 +106,5 @@ final class ProductionModeTest extends IntegrationTestCase
         ));
 
         self::assertSame(308, $response->status);
-    }
-
-    private static function setEnv(string $key, string $value): void
-    {
-        putenv("{$key}={$value}");
-        $_ENV[$key] = $value;
     }
 }

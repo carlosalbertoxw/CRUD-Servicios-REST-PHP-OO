@@ -10,8 +10,12 @@ namespace App\Http;
  *
  * Solo se confía en las cabeceras X-Forwarded-For / X-Forwarded-Proto si la
  * conexión entrante viene de un proxy declarado como de confianza (IP o CIDR).
- * En caso contrario se usan los datos de la conexión directa. Así se evita que
- * un cliente falsee su IP para saltarse el rate limiting.
+ * En caso contrario se usan los datos de la conexión directa.
+ *
+ * X-Forwarded-For se lee de derecha a izquierda: cada proxy agrega al final la
+ * IP de quien se conectó a él, así que solo esa parte es confiable; lo que hay
+ * a la izquierda puede venir escrito por el cliente. Así un cliente no puede
+ * falsear su IP para saltarse el rate limiting.
  */
 final class ClientIpResolver
 {
@@ -43,10 +47,23 @@ final class ClientIpResolver
             return $remote;
         }
 
-        // X-Forwarded-For: cliente, proxy1, proxy2... El cliente es el primero.
-        $first = trim(explode(',', $forwardedFor)[0]);
+        // X-Forwarded-For: [lo que envió el cliente...], cliente, proxy1, proxy2.
+        // Se saltan desde la derecha los proxies de confianza: la primera IP que
+        // no lo es fue agregada por un proxy propio y es la del cliente. Un valor
+        // que no es una IP corta el recorrido (no se confía en nada a su izquierda).
+        $client = $remote;
+        foreach (array_reverse(explode(',', $forwardedFor)) as $hop) {
+            $hop = trim($hop);
+            if (filter_var($hop, FILTER_VALIDATE_IP) === false) {
+                break;
+            }
+            $client = $hop;
+            if (!$this->isTrusted($hop)) {
+                break;
+            }
+        }
 
-        return $first !== '' ? $first : $remote;
+        return $client;
     }
 
     /** ¿La petición original del cliente llegó por HTTPS? */

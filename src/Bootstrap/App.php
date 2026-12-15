@@ -19,6 +19,7 @@ use App\Http\ClientIpResolver;
 use App\Http\Request;
 use App\Http\Response;
 use App\Http\Router;
+use App\Log\Logger;
 use App\RateLimit\RateLimiter;
 use App\Repository\NoteRepository;
 use Throwable;
@@ -36,14 +37,17 @@ final class App
     private Cache $cache;
     private ClientIpResolver $ipResolver;
     private Router $router;
+    private Logger $logger;
 
-    public function __construct(private readonly string $basePath)
+    /** @param ?Cache $cache cache a usar (para pruebas); por defecto APCu si está disponible */
+    public function __construct(private readonly string $basePath, ?Cache $cache = null)
     {
         $this->config = Config::load($basePath);
         $this->configureErrorDisplay();
 
         $this->database = Database::fromConfig($this->config);
-        $this->cache = ApcuCache::isAvailable() ? new ApcuCache() : new NullCache();
+        $this->cache = $cache ?? (ApcuCache::isAvailable() ? new ApcuCache() : new NullCache());
+        $this->logger = new Logger('-');
         $this->ipResolver = ClientIpResolver::fromConfigValue($this->config->get('TRUSTED_PROXIES'));
         $this->router = $this->buildRouter();
     }
@@ -62,13 +66,30 @@ final class App
     /** Procesa una petición y devuelve la respuesta (punto de entrada para pruebas). */
     public function handle(Request $request): Response
     {
+        // Identificador aleatorio de la petición: va en la cabecera X-Request-Id
+        // y en cada línea de log. Se genera siempre aquí: aceptar el del cliente
+        // permitiría escribir valores arbitrarios en los logs.
+        $requestId = bin2hex(random_bytes(16));
+        $this->logger = new Logger($requestId);
+
+        // Sin APCu el rate limiting y el cache de keys quedan desactivados (ver
+        // NullCache). En producción se avisa en cada petición para que no pase
+        // desapercibido: PHP no conserva estado entre peticiones para avisar una
+        // sola vez.
+        if ($this->config->isProduction() && $this->cache instanceof NullCache) {
+            $this->logger->log(
+                'warning',
+                'APCu no está disponible: el rate limiting y el cache de API keys están desactivados.',
+            );
+        }
+
         try {
             $response = $this->dispatch($request);
         } catch (Throwable $e) {
             $response = $this->handleUnexpected($e);
         }
 
-        return $this->withSecurityHeaders($response);
+        return $this->withSecurityHeaders($response, $requestId);
     }
 
     private function dispatch(Request $request): Response
@@ -131,6 +152,13 @@ final class App
         if ($route->requiresAuth) {
             $auth = $this->authenticator()->authenticate($request);
             if (!$auth->authenticated) {
+                if ($auth->attemptedKeyId !== null) {
+                    $this->logger->log('info', 'Intento de autenticación fallido', [
+                        'key_id' => $auth->attemptedKeyId,
+                        'client_ip' => $this->ipResolver->resolve($request),
+                    ]);
+                }
+
                 return Response::problem(
                     401,
                     'No autorizado.',
@@ -222,12 +250,19 @@ final class App
     }
 
     /**
-     * Cabeceras de seguridad: nosniff siempre (la API solo responde JSON/HTML
-     * propio); HSTS solo en producción, donde se sirve por HTTPS.
+     * Cabeceras comunes: el identificador de la petición y las de seguridad.
+     * nosniff (la API solo responde JSON/HTML propio), ninguna página dentro de
+     * un marco ajeno (tampoco /docs), sin Referer hacia otros sitios y HSTS
+     * solo en producción, donde se sirve por HTTPS.
      */
-    private function withSecurityHeaders(Response $response): Response
+    private function withSecurityHeaders(Response $response, string $requestId): Response
     {
-        $headers = ['X-Content-Type-Options' => 'nosniff'];
+        $headers = [
+            'X-Request-Id' => $requestId,
+            'X-Content-Type-Options' => 'nosniff',
+            'Content-Security-Policy' => "frame-ancestors 'none'",
+            'Referrer-Policy' => 'no-referrer',
+        ];
         if ($this->config->isProduction()) {
             $headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
         }
@@ -271,17 +306,12 @@ final class App
 
     private function handleUnexpected(Throwable $e): Response
     {
-        // Una línea JSON por error (stderr del contenedor): fácil de indexar en
-        // una plataforma de logs.
-        error_log((string) json_encode([
-            'timestamp' => gmdate('Y-m-d\TH:i:s\Z'),
-            'level' => 'error',
-            'service' => 'notes-api',
+        $this->logger->log('error', 'Error no controlado', [
             'exception' => $e::class,
-            'message' => $e->getMessage(),
+            'error' => $e->getMessage(),
             'file' => $e->getFile(),
             'line' => $e->getLine(),
-        ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+        ]);
 
         // Nunca se filtran detalles internos al cliente en producción.
         $detail = $this->config->isProduction() ? null : $e->getMessage();

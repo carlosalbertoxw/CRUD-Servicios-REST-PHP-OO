@@ -51,9 +51,23 @@ final class HealthAndDocsTest extends IntegrationTestCase
         }
     }
 
-    public function testTodaRespuestaIncluyeNoSniff(): void
+    public function testTodaRespuestaIncluyeLasCabecerasDeSeguridad(): void
     {
-        self::assertSame('nosniff', $this->send('GET', '/health/live')->headers['X-Content-Type-Options']);
+        $headers = $this->send('GET', '/health/live')->headers;
+
+        self::assertSame('nosniff', $headers['X-Content-Type-Options']);
+        self::assertSame("frame-ancestors 'none'", $headers['Content-Security-Policy']);
+        self::assertSame('no-referrer', $headers['Referrer-Policy']);
+    }
+
+    public function testCadaRespuestaLlevaUnIdDePeticionDistinto(): void
+    {
+        $first = $this->send('GET', '/health/live')->headers['X-Request-Id'];
+        $second = $this->send('GET', '/health/live', ['X-Request-Id' => 'valor-del-cliente'])->headers['X-Request-Id'];
+
+        self::assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $first);
+        self::assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $second);
+        self::assertNotSame($first, $second);
     }
 
     public function testDocsEsAnonimoYSirveHtml(): void

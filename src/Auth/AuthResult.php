@@ -11,6 +11,8 @@ final class AuthResult
         public readonly bool $authenticated,
         public readonly ?string $keyId,
         public readonly ?string $failureReason,
+        /** key_id presentado en un intento fallido (para registrarlo), si se llegó a consultar. */
+        public readonly ?string $attemptedKeyId = null,
     ) {}
 
     public static function success(string $keyId): self
@@ -25,8 +27,8 @@ final class AuthResult
     }
 
     /** Credenciales presentes pero inválidas. */
-    public static function failed(string $reason): self
+    public static function failed(string $reason, ?string $attemptedKeyId = null): self
     {
-        return new self(false, null, $reason);
+        return new self(false, null, $reason, $attemptedKeyId);
     }
 }

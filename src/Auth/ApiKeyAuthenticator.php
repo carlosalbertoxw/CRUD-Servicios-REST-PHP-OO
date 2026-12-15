@@ -18,6 +18,9 @@ final class ApiKeyAuthenticator
     public const HEADER = 'X-Api-Key';
     public const SCHEME = 'ApiKey';
 
+    /** Longitud máxima de un key_id (columna api_keys.key_id, VARCHAR(64)). */
+    public const MAX_KEY_ID_LENGTH = 64;
+
     public function __construct(private readonly ApiKeyRepositoryInterface $apiKeys) {}
 
     /**
@@ -39,9 +42,15 @@ final class ApiKeyAuthenticator
 
         [$keyId, $secret] = $parts;
 
+        // Ningún key_id válido supera el tamaño de la columna: se rechaza sin
+        // consultar la BD ni ocupar una entrada del cache con él.
+        if (strlen($keyId) > self::MAX_KEY_ID_LENGTH) {
+            return AuthResult::failed('API key inválida, revocada o expirada.');
+        }
+
         $apiKey = $this->apiKeys->getActiveKey($keyId);
         if ($apiKey === null || !$this->secretMatches($secret, $apiKey->keyHash)) {
-            return AuthResult::failed('API key inválida, revocada o expirada.');
+            return AuthResult::failed('API key inválida, revocada o expirada.', $keyId);
         }
 
         // Telemetría de mejor esfuerzo: no debe tumbar una autenticación válida.

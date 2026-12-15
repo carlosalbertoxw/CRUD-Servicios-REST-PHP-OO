@@ -4,8 +4,8 @@ Servicio REST para gestionar notas, escrito en **PHP orientado a objetos sin
 framework** (solo Composer para el autoload PSR-4 y la carga de variables de
 entorno). Demuestra patrones de nivel producción: autenticación por API key,
 aislamiento multi-tenant, paginación por keyset, búsqueda de texto completo,
-rate limiting, health checks, documentación OpenAPI, migraciones y pruebas de
-integración.
+rate limiting, health checks, documentación OpenAPI, migraciones y pruebas
+unitarias y de integración.
 
 ## Características
 
@@ -18,8 +18,9 @@ integración.
   sin importar la profundidad de la página.
 - **Búsqueda de texto completo** sobre título y contenido (índice FULLTEXT).
 - **Rate limiting** por IP con ventana fija (por defecto 100 req/60 s), con
-  cabecera `Retry-After`. Detrás de un reverse proxy usa la IP real
-  (`X-Forwarded-For` con proxies de confianza).
+  cabecera `Retry-After`. Detrás de un reverse proxy usa la IP real: lee
+  `X-Forwarded-For` de derecha a izquierda saltando los proxies de confianza, así
+  que un cliente no puede falsearla escribiendo la cabecera.
 - **Cache de validación de keys** en memoria (APCu): el caso caliente autentica
   sin tocar la BD.
 - **Semántica REST correcta**: `200/201/204/400/401/404/405/413/429` (y `308`
@@ -29,9 +30,14 @@ integración.
   SQL).
 - **Documentación OpenAPI 3.1** con UI interactiva (Scalar) en `/docs`.
 - **Health checks** para orquestadores: `/health/live` y `/health/ready`.
-- **Cabeceras de seguridad**: `X-Content-Type-Options: nosniff` siempre; en
-  producción, además, redirección a HTTPS (308) y HSTS.
-- **Migraciones** versionadas e idempotentes y **pruebas de integración**
+- **Cabeceras de seguridad**: `X-Content-Type-Options: nosniff`,
+  `Content-Security-Policy: frame-ancestors 'none'` (ninguna página, tampoco
+  `/docs`, se puede incrustar en un marco ajeno) y `Referrer-Policy: no-referrer`
+  siempre; en producción, además, redirección a HTTPS (308) y HSTS.
+- **Logs estructurados**: una línea JSON por evento (errores, intentos de
+  autenticación fallidos, avisos) con el identificador de la petición, que
+  también se devuelve en la cabecera `X-Request-Id`.
+- **Migraciones** versionadas e idempotentes y **pruebas unitarias y de integración**
   (PHPUnit 12) con **CI** en GitHub Actions (PHP 8.3, 8.4 y 8.5), análisis
   estático con **PHPStan** y estilo **PER-CS** verificado con PHP-CS-Fixer.
 
@@ -39,8 +45,11 @@ integración.
 
 - Docker y Docker Compose (el compose trae su propio MySQL 8.4, publicado en
   `localhost:3308` para no chocar con los proyectos C# y Java).
-- Para desarrollar sin Docker: PHP 8.3 o superior con `pdo_mysql` (y opcionalmente
-  `apcu`) y [Composer](https://getcomposer.org/).
+- Para desarrollar sin Docker: PHP 8.3 o superior con `pdo_mysql` y
+  [Composer](https://getcomposer.org/). La extensión `apcu` es opcional en
+  desarrollo, pero sin ella **el rate limiting y el cache de API keys quedan
+  desactivados** (en producción se avisa en el log en cada petición). La imagen
+  Docker la incluye.
 
 > La API usa el usuario de aplicación `notes_app` (solo permisos DML, lo crea
 > [`db/init-users.sql`](db/init-users.sql)). El esquema vive en
@@ -57,7 +66,9 @@ Esto, en orden: levanta MySQL, construye la imagen, ejecuta el servicio
 API en `http://localhost:8081` con `APP_ENV=development` (HTTP plano).
 
 > Los proyectos hermanos en C# y Java publican MySQL y la API en otros puertos
-> (3306/8080 y 3307/8082), así que los tres stacks pueden correr a la vez.
+> (3306/8080 y 3307/8082), así que los tres stacks pueden correr a la vez. Los
+> puertos se publican solo en `127.0.0.1`: la contraseña de root de MySQL está en
+> el repositorio, así que no conviene exponerla a la red local.
 
 Comprobación rápida (la key de desarrollo sembrada es `local-dev.dev-secret`):
 
@@ -103,7 +114,9 @@ tipos (números, booleanos, objetos) se rechazan con `400`.
 
 **Fechas**: `createdAt` y `updatedAt` en UTC con formato ISO-8601 y sufijo `Z`.
 
-**Errores**: sin key válida, `401` con `WWW-Authenticate: ApiKey`; al superar el
+**Errores**: sin key válida, `401` con `WWW-Authenticate: ApiKey` (un `key_id`
+de más de 64 caracteres, el tamaño de la columna, se rechaza sin consultar la
+BD); al superar el
 rate limiting, `429` con `Retry-After` (segundos que faltan para que se renueve
 la ventana; los health checks no consumen cuota); cuerpo mayor a 1 MB, `413`.
 Los de validación (`400`) incluyen `errors` con los mensajes por campo.
@@ -120,10 +133,12 @@ curl -X POST http://localhost:8081/api/notes \
 ## API keys
 
 Los secretos solo se almacenan hasheados. Para emitir una nueva key usa el
-script CLI (usa el usuario administrador `notes_user`, con permiso de INSERT):
+script CLI. Necesita el usuario administrador `notes_user` (con permiso de
+INSERT), así que se ejecuta con el servicio `migrations`, que tiene esas
+credenciales; el servicio `api` solo tiene las del usuario de mínimo privilegio:
 
 ```bash
-docker compose exec api php bin/create-api-key.php "Nombre del cliente"
+docker compose run --rm migrations php bin/create-api-key.php "Nombre del cliente"
 ```
 
 Imprime **una sola vez** la key completa `<key_id>.<secreto>`: guárdala, no se
@@ -152,8 +167,9 @@ antes de arrancar la API.
 
 ## Pruebas
 
-Pruebas de integración con PHPUnit que ejercitan la API contra una base de datos
-MySQL de test (`notes_test`, aislada de la real). Con el MySQL del compose
+Pruebas con PHPUnit: unitarias (`tests/Unit`: resolución de la IP real detrás
+de un proxy y rate limiting) y de integración, que ejercitan la API contra una
+base de datos MySQL de test (`notes_test`, aislada de la real). Con el MySQL del compose
 levantado (`docker compose up -d mysql`):
 
 ```bash
@@ -173,7 +189,14 @@ composer audit     # dependencias con vulnerabilidades conocidas
 El CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) valida el
 `composer.json`, audita las dependencias, verifica estilo y análisis estático,
 corre las pruebas contra un MySQL efímero en PHP 8.3, 8.4 y 8.5 y construye la
-imagen Docker en cada push y pull request. [CodeQL](.github/workflows/codeql.yml)
+imagen Docker en cada push y pull request.
+
+[Dependabot](.github/dependabot.yml) propone actualizaciones cada semana. Las de
+parche y menores se fusionan solas
+([dependabot-automerge.yml](.github/workflows/dependabot-automerge.yml)) cuando
+pasan los checks obligatorios de `master` (auditoría, estilo, análisis
+estático, pruebas en las tres versiones de PHP y build de la imagen); las
+mayores se revisan a mano. [CodeQL](.github/workflows/codeql.yml)
 revisa los workflows de GitHub Actions (CodeQL no analiza PHP; el código lo
 cubre PHPStan).
 
@@ -209,6 +232,7 @@ src/
                    restricciones {id:\d+}), ClientIpResolver (IP y esquema
                    reales tras proxy)
   Auth/            API keys: autenticador, repositorio y decorador con cache
+  Log/             Log estructurado (una línea JSON por evento)
   Cache/           Abstracción de cache (APCu con fallback inerte)
   RateLimit/       Limitador por ventana fija
   Repository/      Acceso a datos de notas (prepared statements)
@@ -218,7 +242,7 @@ bin/               create-api-key.php, migrate.php
 db/migrations/     Esquema versionado; db/seed.sql (datos de ejemplo);
                    db/init-users.sql (usuario de aplicación con mínimo privilegio)
 resources/         openapi.json (especificación de la API)
-tests/             Pruebas de integración (PHPUnit)
+tests/             Pruebas unitarias (tests/Unit) y de integración (PHPUnit)
 phpstan.neon       Configuración de PHPStan
 .php-cs-fixer.dist.php  Reglas de estilo (PER-CS)
 .github/           CI y CodeQL (workflows) y Dependabot
@@ -234,8 +258,12 @@ phpstan.neon       Configuración de PHPStan
   de rate limiting.
 - Apache rechaza cuerpos mayores a 1 MB (`LimitRequestBody`) antes de llegar a
   PHP; la app aplica además `MAX_BODY_BYTES`.
-- Los errores no controlados se registran como una línea JSON en el log de
-  errores del contenedor.
+- Los errores no controlados, los intentos de autenticación fallidos (con el
+  `key_id`, nunca el secreto) y los avisos se registran como una línea JSON en
+  el log de errores del contenedor, con el `request_id` de la petición (el mismo
+  de la cabecera `X-Request-Id`).
+- Sin la extensión APCu el rate limiting y el cache de keys se desactivan; en
+  producción cada petición deja un aviso en el log.
 - `/docs` carga Scalar desde jsDelivr con versión fija e integridad (SRI). Para
   actualizarlo, cambia la versión en
   [`DocsController`](src/Controller/DocsController.php) y recalcula el hash:

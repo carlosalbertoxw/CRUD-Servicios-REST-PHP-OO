@@ -23,6 +23,41 @@ abstract class IntegrationTestCase extends TestCase
         $this->app = new App(dirname(__DIR__));
     }
 
+    /** Fija una variable de entorno para la App que se construya después. */
+    protected static function setEnv(string $key, string $value): void
+    {
+        putenv("{$key}={$value}");
+        $_ENV[$key] = $value;
+    }
+
+    /** Archivo donde PHPUnit captura el error_log() de la prueba en curso. */
+    protected static function logFile(): string
+    {
+        return (string) ini_get('error_log');
+    }
+
+    /**
+     * Líneas JSON escritas en el log durante la prueba. Las pruebas que esperan
+     * logs llaman antes a expectErrorLog(); sin eso PHPUnit imprime lo capturado.
+     *
+     * @return list<array<string,mixed>>
+     */
+    protected static function logEntries(): array
+    {
+        $lines = file(self::logFile(), FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+        $entries = [];
+        foreach ($lines as $line) {
+            // error_log antepone fecha y hora a cada línea cuando escribe en un archivo.
+            $start = strpos($line, '{');
+            $entry = $start === false ? null : json_decode(substr($line, $start), true);
+            if (is_array($entry)) {
+                $entries[] = $entry;
+            }
+        }
+
+        return $entries;
+    }
+
     /**
      * Envía una petición a la aplicación y devuelve la respuesta.
      *

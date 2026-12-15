@@ -9,8 +9,9 @@ services:
       MYSQL_USER: notes_user          # usuario con DDL, reservado a migraciones y aprovisionamiento
       MYSQL_PASSWORD: notes_password
     # 3308 en el host para poder correr a la vez los proyectos C# (3306) y Java (3307).
+    # Solo en este equipo: la contraseña de root es pública (está en el repo).
     ports:
-      - "3308:3306"
+      - "127.0.0.1:3308:3306"
     volumes:
       - notes-mysql-data:/var/lib/mysql
       - ./db/init-users.sql:/docker-entrypoint-initdb.d/init-users.sql:ro
@@ -49,7 +50,7 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "8081:80"
+      - "127.0.0.1:8081:80"
     environment:
       APP_ENV: development
       DB_HOST: mysql

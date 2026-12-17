@@ -8,7 +8,7 @@ COPY src ./src
 RUN composer dump-autoload --optimize --no-dev --classmap-authoritative
 
 # --- Runtime: Apache + mod_php ---
-FROM php:8.5-apache
+FROM php:8.6-apache
 
 # Extensiones: pdo_mysql para la BD; APCu para el cache de API keys y el
 # rate limiting en memoria compartida entre peticiones del mismo worker.

@@ -1,6 +1,8 @@
 version: 2
 updates:
-  # Dependencias de PHP (Composer).
+  # Dependencias de PHP (Composer). Algunos avisos de seguridad solo existen en
+  # la base de Packagist y Dependabot no los ve: los detecta `composer audit`
+  # en el CI, y la versión corregida llega con la actualización semanal.
   - package-ecosystem: composer
     directory: "/"
     schedule:
